@@ -61,8 +61,19 @@ def main():
     print("=" * 40)
     
     try:
+        # Use proper event loop management to prevent cleanup errors
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        
         # Run the crawler
-        success = asyncio.run(crawl_hotel_data(url, num_days=3, output_dir="./hotel_data"))
+        success = loop.run_until_complete(crawl_hotel_data(url, num_days=3, output_dir="./hotel_data"))
+        
+        # Clean up any remaining tasks
+        pending = asyncio.all_tasks(loop)
+        if pending:
+            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        
+        loop.close()
         
         if success:
             print("\n🎉 Crawling completed successfully!")
@@ -76,12 +87,6 @@ def main():
     except Exception as e:
         print(f"\n💥 Error: {e}")
         return
-    
-    # Suppress any cleanup noise
-    with suppress_stderr():
-        # Give time for background cleanup
-        import time
-        time.sleep(1)
     
     print("\n✨ Done!")
 

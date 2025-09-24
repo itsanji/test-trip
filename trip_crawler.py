@@ -22,6 +22,7 @@ class TripCrawler:
         self.api_url = "https://jp.trip.com/restapi/soa2/33269/getHotelRoomListOversea"
         self.browser: Optional[Browser] = None
         self.page: Optional[Page] = None
+        self.playwright = None
     
     def parse_trip_url(self, url: str) -> Tuple[str, str, str, str]:
         """
@@ -85,8 +86,8 @@ class TripCrawler:
         
     async def setup_browser(self):
         """Initialize Playwright browser with proper settings"""
-        playwright = await async_playwright().start()
-        self.browser = await playwright.chromium.launch(
+        self.playwright = await async_playwright().start()
+        self.browser = await self.playwright.chromium.launch(
             headless=True,  # Using headless mode for better performance
             args=[
                 '--no-sandbox',
@@ -453,14 +454,19 @@ class TripCrawler:
                     await context.close()
                 # Then close the browser
                 await self.browser.close()
-                print("Browser closed")
-                # Give a moment for cleanup
-                await asyncio.sleep(0.5)
-            except Exception as e:
-                print(f"Warning: Error during browser cleanup: {e}")
-            finally:
                 self.browser = None
                 self.page = None
+                print("Browser closed")
+            except Exception as e:
+                print(f"Warning: Error during browser cleanup: {e}")
+        
+        # Clean up playwright instance
+        if self.playwright:
+            try:
+                await self.playwright.stop()
+                self.playwright = None
+            except Exception as e:
+                print(f"Warning: Error during playwright cleanup: {e}")
 
     async def cleanup(self):
         """Clean up resources"""
@@ -493,6 +499,17 @@ async def crawl_trip_url(url: str, num_days: int = 7, output_dir: str = ".") -> 
         await crawler.cleanup()
 
 
+async def shutdown_handler():
+    """Graceful shutdown handler"""
+    print("\nShutting down gracefully...")
+    # Cancel all running tasks except the current one
+    tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+    if tasks:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def main():
     """Main function to run the crawler - demonstrates both URL-based and parameter-based usage"""
     
@@ -502,7 +519,7 @@ async def main():
         # Example 1: URL-based crawling (recommended)
         print("Example 1: Crawling from URL")
         url = "https://jp.trip.com/hotels/detail/?cityId=4828&hotelId=35953735&checkIn=2025-10-03&checkOut=2025-10-04&crn=1&adult=1&children=0"
-        success = await crawl_trip_url(url, num_days=3, output_dir="./url_results")
+        success = await crawl_trip_url(url, num_days=20, output_dir="./url_results")
         
         if success:
             print("✓ URL-based crawling completed successfully!\n")
@@ -510,37 +527,70 @@ async def main():
             print("✗ URL-based crawling failed!\n")
         
         # Example 2: Direct parameter usage (legacy method)
-        print("Example 2: Crawling with direct parameters")
-        crawler = TripCrawler()
-        try:
-            success = await crawler.crawl_date_range(
-                city_id="4828",
-                hotel_id="35953735", 
-                start_date="2025-10-06",
-                num_days=3,
-                output_dir="./param_results"
-            )
+        # print("Example 2: Crawling with direct parameters")
+        # crawler = TripCrawler()
+        # try:
+        #     success = await crawler.crawl_date_range(
+        #         city_id="4828",
+        #         hotel_id="35953735", 
+        #         start_date="2025-10-06",
+        #         num_days=20,
+        #         output_dir="./param_results"
+        #     )
             
-            if success:
-                print("✓ Parameter-based crawling completed successfully!")
-            else:
-                print("✗ Parameter-based crawling failed!")
+        #     if success:
+        #         print("✓ Parameter-based crawling completed successfully!")
+        #     else:
+        #         print("✗ Parameter-based crawling failed!")
                 
-        except Exception as e:
-            print(f"Parameter-based crawling failed: {e}")
-        finally:
-            await crawler.cleanup()
+        # except Exception as e:
+        #     print(f"Parameter-based crawling failed: {e}")
+        # finally:
+        #     await crawler.cleanup()
             
         print("\n✓ All examples completed!")
         
     except KeyboardInterrupt:
         print("\nCrawling interrupted by user")
+        await shutdown_handler()
     except Exception as e:
         print(f"Main function failed: {e}")
+        await shutdown_handler()
     
-    # Give asyncio time to clean up
-    await asyncio.sleep(1)
+    # Proper cleanup sequence
+    await shutdown_handler()
+    print("✨ Clean shutdown completed!")
+
+
+def run_with_clean_shutdown():
+    """Run the main function with proper cleanup to prevent asyncio errors"""
+    try:
+        # Set up signal handlers for clean shutdown
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        
+        # Run the main coroutine
+        loop.run_until_complete(main())
+        
+        # Properly close the loop
+        pending = asyncio.all_tasks(loop)
+        if pending:
+            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        
+        loop.close()
+        
+    except KeyboardInterrupt:
+        print("\nShutdown requested...")
+    except Exception as e:
+        print(f"Error: {e}")
+    finally:
+        # Ensure everything is cleaned up
+        try:
+            if not loop.is_closed():
+                loop.close()
+        except:
+            pass
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    run_with_clean_shutdown()
